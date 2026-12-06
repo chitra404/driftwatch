@@ -1,0 +1,109 @@
+name: DriftWatch CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CONFTEST_VERSION: "0.71.1"
+  TERRAFORM_VERSION: "1.17.3"
+
+jobs:
+  go:
+    name: Go (format, vet, test, build)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.27"
+          cache-dependency-path: go.mod
+      - uses: ./.github/actions/setup-conftest
+        with:
+          version: ${{ env.CONFTEST_VERSION }}
+      - name: Format check
+        run: test -z "$(gofmt -l cmd internal)"
+      - name: Vet
+        run: go vet ./...
+      - name: Test
+        run: go test -race -cover ./...
+      - name: Build
+        run: go build -trimpath -o driftwatch ./cmd/driftwatch
+
+  policy:
+    name: Policy (Rego tests + fixtures)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-conftest
+        with:
+          version: ${{ env.CONFTEST_VERSION }}
+      - run: make policy-test
+
+  terraform:
+    name: Terraform (validate + end-to-end check)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    needs: [go]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.27"
+          cache-dependency-path: go.mod
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+          terraform_wrapper: false
+      - uses: ./.github/actions/setup-conftest
+        with:
+          version: ${{ env.CONFTEST_VERSION }}
+      - name: Terraform fmt + validate
+        run: |
+          terraform -chdir=examples/terraform fmt -check -recursive
+          terraform -chdir=examples/terraform init -backend=false -input=false
+          terraform -chdir=examples/terraform validate
+      - name: Build DriftWatch
+        run: go build -o driftwatch ./cmd/driftwatch
+      - name: DriftWatch check (read-only; exit 0 or 2 is fine, 1 or 3 fails)
+        run: |
+          set +e
+          ./driftwatch check -dir examples/terraform
+          code=$?
+          echo "driftwatch exit code: $code"
+          if [ "$code" -ne 0 ] && [ "$code" -ne 2 ]; then exit "$code"; fi
+      - name: End-to-end drift test (throwaway temp directory on the runner)
+        run: scripts/e2e-drift-test.sh
+      - name: Upload reports (addresses and actions only, no plan values)
+        uses: actions/upload-artifact@v4
+        with:
+          name: driftwatch-reports
+          path: .driftwatch/reports/
+
+  docker:
+    name: Docker build + smoke test
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t driftwatch:ci .
+      - run: docker run --rm driftwatch:ci version
+      - name: Smoke test - bundled policy is found and denies a bad plan
+        run: |
+          set +e
+          docker run --rm -v "$PWD/testdata/plans:/plans:ro" driftwatch:ci policy -plan /plans/plan-delete.json -out /tmp/dw
+          code=$?
+          echo "exit code: $code (expected 1 = denied)"
+          [ "$code" -eq 1 ]

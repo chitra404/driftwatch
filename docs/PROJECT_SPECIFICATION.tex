@@ -1,0 +1,161 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[margin=24mm]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{hyperref}
+\usepackage{booktabs}
+\usepackage{enumitem}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{titlesec}
+\definecolor{navy}{HTML}{12304A}
+\definecolor{teal}{HTML}{176B87}
+\definecolor{pale}{HTML}{F1F5F8}
+\hypersetup{colorlinks=true,linkcolor=teal,urlcolor=teal}
+\titleformat{\section}{\Large\bfseries\color{navy}}{\thesection}{.7em}{}
+\titleformat{\subsection}{\large\bfseries\color{teal}}{\thesubsection}{.7em}{}
+\lstset{basicstyle=\ttfamily\small,backgroundcolor=\color{pale},breaklines=true,frame=single}
+\title{\textbf{DriftWatch}\\Terraform Drift \& Policy Checker}
+\author{Chitra Bahadur Rawat -- Project 02, DevOps Portfolio}
+\date{December 2026 -- Version v1 (Go)}
+\begin{document}
+\maketitle
+\begin{abstract}
+DriftWatch is a local-first Infrastructure-as-Code drift and policy validation tool written in Go.
+It uses Terraform plan output as the change signal, evaluates the plan through
+Open Policy Agent policies using Conftest, and produces human-readable and
+machine-readable reports. The starter avoids paid cloud services and requires no
+cloud credentials. Remediation is manual and approval-based.
+\end{abstract}
+
+\section{Problem Statement}
+Infrastructure declared as code can differ from its actual state. Changes may be
+intentional, accidental, or inconsistent with policy. Terraform plans expose proposed
+changes, but teams need repeatable policy enforcement and clear reports before accepting
+or remediating those changes.
+
+\section{Goal}
+Build a reproducible workflow that evaluates Terraform plan changes against policy,
+classifies the result, reports findings, and requires human approval before remediation.
+
+\section{Objectives}
+\begin{enumerate}[nosep]
+\item Define a small managed lab resource with Terraform.
+\item Refresh state and create a detailed Terraform plan.
+\item Export the plan to JSON.
+\item Evaluate the plan with OPA/Rego through Conftest.
+\item Deny destructive actions and unsafe local paths.
+\item Generate JSON and text reports.
+\item Automate validation and policy tests in GitHub Actions.
+\item Keep real infrastructure applies behind human approval (protected environment, policy gate, re-check).
+\end{enumerate}
+
+\section{Scope}
+\subsection{Included}
+Local Terraform provider lab, Terraform plan inspection, policy-as-code, a Go CLI, Bash helper scripts,
+JSON/HTML/Markdown reports, Go unit and end-to-end tests, Rego tests, policy fixtures, a Docker image, and GitHub Actions CI.
+
+\subsection{Excluded from the starter}
+Continuous cloud polling, multi-cloud resource discovery, web dashboard, authentication,
+automatic remediation, cloud provisioning, and unattended apply. The local helper and GitHub example both require human approval.
+
+\section{Architecture}
+\begin{center}
+\begin{tabular}{c}
+Terraform HCL (expected state)\\
+$\downarrow$\\
+Refresh + Terraform plan\\
+$\downarrow$\\
+Terraform plan JSON\\
+$\downarrow$\\
+Conftest + OPA/Rego policy evaluation\\
+$\downarrow$\\
+Pass / Deny + drift classification\\
+$\downarrow$\\
+Go report generator\\
+$\downarrow$\\
+JSON and text reports\\
+$\downarrow$\\
+Human review and interactive remediation
+\end{tabular}
+\end{center}
+
+\section{CI/CD}
+Continuous integration runs on every push and pull request: formatting, vet, race-detector tests, Rego tests, Terraform validation, a real end-to-end drift test, and a Docker build. The delivery examples include a tag-triggered release for binaries and a container image, a scheduled drift monitor, and a manual deploy workflow. The deploy workflow waits for reviewer approval, creates a fresh plan, checks it, and applies that same saved plan. The Go CLI itself never applies infrastructure.
+
+\section{Technology Stack}
+\begin{tabular}{p{0.27\linewidth}p{0.64\linewidth}}
+\toprule
+Technology & Responsibility\\
+\midrule
+Terraform / HCL & Expected infrastructure state and plan generation\\
+Terraform local provider & Local test resource without cloud billing\\
+OPA / Rego / Conftest & Policy-as-code evaluation\\
+Go 1.23+ & CLI, orchestration, plan parsing, reports and tests\\
+Bash & Lab setup, prerequisite checks, drift simulation and approved apply\\
+Docker / Podman & Reproducible image with Terraform and Conftest\\
+Git / GitHub & Version control and collaboration\\
+GitHub Actions & Automated validation and policy fixture checks\\
+\bottomrule
+\end{tabular}
+
+\section{Functional Requirements}
+\begin{enumerate}[nosep]
+\item Validate Terraform formatting and configuration.
+\item Refresh managed state and create a saved plan.
+\item Export the plan to JSON.
+\item Evaluate plan actions against Rego policies.
+\item Deny destructive actions by default.
+\item Generate JSON, HTML and Markdown reports with resource actions, drift, severity and policy status.
+\item Return distinct exit codes: 0 clean, 1 policy denied, 2 changes or drift, 3 error.
+\item Require interactive approval for remediation.
+\end{enumerate}
+
+\section{Non-Functional Requirements}
+\begin{itemize}[nosep]
+\item Local-first execution with no cloud credentials.
+\item Reproducible CLI workflow.
+\item Minimal external dependencies.
+\item Clear logs and actionable policy messages.
+\item No automatic destructive operation.
+\item No secrets or state files committed to source control.
+\end{itemize}
+
+\section{Security Model}
+Workflows default to read-only repository permissions; CI never touches real infrastructure, and the deploy workflow applies only after reviewer approval. Saved plans
+and state are excluded from Git. Destructive actions are denied by default. Policy
+success is not a complete security assessment. Any future cloud integration must define
+backend state, IAM scope, secrets handling, approvals, billing limits, and rollback.
+
+\section{Testing Strategy}
+Go unit tests cover plan parsing, verdict logic, report rendering and exit codes; end-to-end CLI tests use fake Terraform. Rego unit tests cover every rule. Conftest fixtures verify that a safe
+change passes and a destructive delete is denied. The local end-to-end workflow creates
+a refreshed Terraform plan and evaluates it. Manual file modification can simulate drift
+in the local lab.
+
+\section{Acceptance Criteria}
+\begin{itemize}[nosep]
+\item Terraform initialization and validation succeed.
+\item The local baseline can be created with interactive approval.
+\item A manual change to the managed file appears in a Terraform plan.
+\item Plan JSON and reports are generated.
+\item The policy fixture for a safe plan passes.
+\item The destructive fixture is denied.
+\item CI runs all checks without touching real infrastructure, and the deploy workflow cannot apply without approval.
+\end{itemize}
+
+\section{Limitations}
+DriftWatch relies on Terraform state and provider refresh behavior. The local provider
+lab demonstrates the workflow but is not equivalent to discovering drift in cloud
+infrastructure. The starter does not continuously poll resources, discover unmanaged
+resources, or remediate automatically.
+
+\section{Future Roadmap}
+\begin{enumerate}[nosep]
+\item Verify local drift detection and reporting.
+\item Expand policy coverage and fixture-based tests.
+\item Add report metadata, severity, and policy identifiers.
+\item Add an explicit approval mechanism for future apply operations.
+\item Design a cloud provider integration with secure state and least-privilege access.
+\end{enumerate}
+\end{document}

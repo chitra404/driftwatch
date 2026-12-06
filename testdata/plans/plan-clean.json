@@ -1,0 +1,26 @@
+{
+  "format_version": "1.2",
+  "terraform_version": "1.17.3",
+  "resource_changes": [
+    {
+      "address": "local_file.baseline_config",
+      "mode": "managed",
+      "type": "local_file",
+      "name": "baseline_config",
+      "provider_name": "registry.terraform.io/hashicorp/local",
+      "change": {
+        "actions": [
+          "no-op"
+        ],
+        "before": {
+          "filename": "/workspace/examples/terraform/lab/generated-config.txt",
+          "content": "managed-by=driftwatch\n"
+        },
+        "after": {
+          "filename": "/workspace/examples/terraform/lab/generated-config.txt",
+          "content": "managed-by=driftwatch\n"
+        }
+      }
+    }
+  ]
+}

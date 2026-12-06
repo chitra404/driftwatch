@@ -1,0 +1,29 @@
+# DriftWatch output (saved plans and plan JSON may contain sensitive values)
+.driftwatch/
+/driftwatch
+
+# Terraform working data and state
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+.terraform.tfstate.lock.info
+crash.log
+crash.*.log
+*.tfvars
+*.tfvars.json
+
+# Local secrets and credentials
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Local demo resource
+examples/terraform/lab/
+
+# Editors / OS
+.DS_Store
+.idea/
+.vscode/

@@ -1,0 +1,107 @@
+# CD (3/3): Approval-gated apply. Manual trigger only.
+#
+# 1. "plan" job : driftwatch check (scan + policy). Stops on policy denial or error.
+# 2. "apply" job: runs in the "production" Environment, which pauses until a
+#                 required reviewer approves (configure under Settings > Environments).
+#                 It re-checks, then applies the exact plan file that was policy-checked.
+#
+# Against the local example this creates a throwaway file on the runner. For real
+# infrastructure, configure a remote backend and store credentials as Environment secrets.
+name: Deploy (approval required)
+
+on:
+  workflow_dispatch:
+    inputs:
+      terraform_dir:
+        description: "Terraform directory"
+        default: "examples/terraform"
+        required: true
+
+permissions:
+  contents: read
+
+# Avoid overlapping manual deploy runs against the same project.
+concurrency:
+  group: driftwatch-deploy
+  cancel-in-progress: false
+
+env:
+  CONFTEST_VERSION: "0.71.1"
+  TERRAFORM_VERSION: "1.17.3"
+
+jobs:
+  plan:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      code: ${{ steps.check.outputs.code }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.27"
+          cache-dependency-path: go.mod
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+          terraform_wrapper: false
+      - uses: ./.github/actions/setup-conftest
+        with:
+          version: ${{ env.CONFTEST_VERSION }}
+      - run: go build -o driftwatch ./cmd/driftwatch
+      - name: Check
+        id: check
+        env:
+          TF_DIR: ${{ inputs.terraform_dir }}
+        run: |
+          set +e
+          ./driftwatch check -dir "$TF_DIR"
+          code=$?
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          # 0 = nothing to do, 2 = ready for approval; 1 (denied) and 3 (error) stop here.
+          if [ "$code" -eq 1 ] || [ "$code" -ge 3 ]; then exit "$code"; fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: deploy-plan-report
+          path: .driftwatch/reports/
+
+  apply:
+    needs: plan
+    if: needs.plan.outputs.code == '2'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: production   # <- manual approval gate
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.27"
+          cache-dependency-path: go.mod
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+          terraform_wrapper: false
+      - uses: ./.github/actions/setup-conftest
+        with:
+          version: ${{ env.CONFTEST_VERSION }}
+      - run: go build -o driftwatch ./cmd/driftwatch
+      - name: Re-check, then apply the policy-checked plan
+        env:
+          TF_DIR: ${{ inputs.terraform_dir }}
+        run: |
+          set +e
+          ./driftwatch check -dir "$TF_DIR"
+          code=$?
+          set -e
+          if [ "$code" -ne 2 ]; then
+            echo "Re-check returned $code (expected 2). Refusing to apply."
+            exit 1
+          fi
+          # Apply the exact saved plan that was just evaluated by policy.
+          terraform -chdir="$TF_DIR" apply -input=false -lock-timeout=5m \
+            "$GITHUB_WORKSPACE/.driftwatch/latest.tfplan"
+      - name: Verify clean after apply
+        env:
+          TF_DIR: ${{ inputs.terraform_dir }}
+        run: ./driftwatch check -dir "$TF_DIR"

@@ -1,0 +1,25 @@
+name: Setup Conftest
+description: Download a pinned Conftest release, verify its SHA-256 checksum and install it.
+inputs:
+  version:
+    description: Conftest version without the leading "v"
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Install Conftest ${{ inputs.version }}
+      shell: bash
+      env:
+        VERSION: ${{ inputs.version }}
+      run: |
+        set -euo pipefail
+        tmp="$(mktemp -d)"
+        cd "$tmp"
+        base="https://github.com/open-policy-agent/conftest/releases/download/v${VERSION}"
+        archive="conftest_${VERSION}_Linux_x86_64.tar.gz"
+        curl -fsSLO --retry 3 "${base}/${archive}"
+        curl -fsSLO --retry 3 "${base}/checksums.txt"
+        sha256sum --check --ignore-missing checksums.txt
+        tar -xzf "${archive}" conftest
+        sudo install -m 0755 conftest /usr/local/bin/conftest
+        conftest --version
