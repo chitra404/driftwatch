@@ -154,7 +154,7 @@ jobs:
           version: ${{ env.CONFTEST_VERSION }}
 
       - name: Download exact saved plan
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: deploy-saved-plan
           path: .driftwatch
