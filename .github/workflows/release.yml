@@ -118,7 +118,7 @@ jobs:
           tar -czf "dist/${PACKAGE}.tar.gz" -C dist "$PACKAGE"
 
       - name: Upload binary artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release-${{ matrix.goos }}-${{ matrix.goarch }}
           path: dist/*.tar.gz
