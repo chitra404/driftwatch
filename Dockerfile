@@ -23,7 +23,7 @@ FROM docker.io/hashicorp/terraform:1.17.3 AS terraform
 FROM docker.io/openpolicyagent/conftest:v0.71.1 AS conftest
 
 # Stage 4: Runtime image
-FROM alpine:3.24
+FROM alpine:3.25
 
 RUN apk add --no-cache ca-certificates \
     && addgroup -S appuser \
