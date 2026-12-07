@@ -1,10 +1,15 @@
-# CD (2/3): Scheduled drift monitor. Opens/updates a GitHub issue when drift or a
-# policy denial is found, and closes it when things are clean again.
+
+# CD: Scheduled Terraform drift and policy monitoring.
 #
-# It is OFF until you set the repository variable DRIFT_MONITOR_ENABLED=true.
-# It only gives meaningful results against infrastructure whose Terraform state is
-# persisted (a remote backend). Set the repository variable TERRAFORM_DIR to point
-# at it. Against the local example every fresh runner looks like "never applied".
+# Runs every six hours and can also be triggered manually from main.
+# Opens or updates a GitHub issue when drift or policy denial is detected.
+# Closes the issue when infrastructure becomes clean.
+#
+# Disabled until DRIFT_MONITOR_ENABLED=true is configured as a repository variable.
+#
+# Real infrastructure requires persistent Terraform state and valid
+# backend/provider credentials. Configure TERRAFORM_DIR accordingly.
+
 name: Drift Monitor
 
 on:
@@ -16,65 +21,146 @@ permissions:
   contents: read
   issues: write
 
+concurrency:
+  group: driftwatch-monitor
+  cancel-in-progress: false
+
 env:
   CONFTEST_VERSION: "0.71.1"
   TERRAFORM_VERSION: "1.17.3"
 
 jobs:
   monitor:
-    if: ${{ vars.DRIFT_MONITOR_ENABLED == 'true' }}
+    name: Check infrastructure drift
+    if: vars.DRIFT_MONITOR_ENABLED == 'true' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 20
+
     steps:
       - uses: actions/checkout@v4
+
       - uses: actions/setup-go@v5
         with:
           go-version: "1.27"
           cache-dependency-path: go.mod
+
       - uses: hashicorp/setup-terraform@v3
         with:
           terraform_version: ${{ env.TERRAFORM_VERSION }}
           terraform_wrapper: false
+
       - uses: ./.github/actions/setup-conftest
         with:
           version: ${{ env.CONFTEST_VERSION }}
-      - run: go build -o driftwatch ./cmd/driftwatch
-      - name: Run drift check
+
+      - name: Validate Terraform directory
+        env:
+          TF_DIR: ${{ vars.TERRAFORM_DIR || 'examples/terraform' }}
+        run: |
+          set -euo pipefail
+
+          case "$TF_DIR" in
+            ""|/*|..|../*|*/../*|*/..)
+              echo "Invalid Terraform directory: $TF_DIR"
+              exit 1
+              ;;
+          esac
+
+          if [ ! -d "$TF_DIR" ]; then
+            echo "Terraform directory does not exist: $TF_DIR"
+            exit 1
+          fi
+
+      - name: Build DriftWatch
+        run: go build -trimpath -o driftwatch ./cmd/driftwatch
+
+      - name: Run drift and policy check
         id: check
         env:
           TF_DIR: ${{ vars.TERRAFORM_DIR || 'examples/terraform' }}
         run: |
           set +e
           ./driftwatch check -dir "$TF_DIR"
-          echo "code=$?" >> "$GITHUB_OUTPUT"
-      - name: Alert or resolve
+          code=$?
+          set -e
+
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          echo "DriftWatch exit code: $code"
+
+      - name: Alert or resolve GitHub issue
         env:
           GH_TOKEN: ${{ github.token }}
           CODE: ${{ steps.check.outputs.code }}
         run: |
-          gh label create drift --color D93F0B --description "DriftWatch finding" --force --repo "$GITHUB_REPOSITORY"
-          existing="$(gh issue list --label drift --state open --json number --jq '.[0].number // empty' --repo "$GITHUB_REPOSITORY")"
+          set -euo pipefail
+
           case "$CODE" in
             0)
+              existing="$(gh issue list \
+                --label drift \
+                --state open \
+                --json number \
+                --jq '.[0].number // empty' \
+                --repo "$GITHUB_REPOSITORY")"
+
               if [ -n "$existing" ]; then
-                gh issue close "$existing" --comment "DriftWatch check is clean again." --repo "$GITHUB_REPOSITORY"
-              fi ;;
+                gh issue close "$existing" \
+                  --comment "DriftWatch check is clean again." \
+                  --repo "$GITHUB_REPOSITORY"
+              fi
+              ;;
+
             1|2)
-              body=".driftwatch/reports/driftwatch-report.md"
+              gh label create drift \
+                --color D93F0B \
+                --description "DriftWatch finding" \
+                --force \
+                --repo "$GITHUB_REPOSITORY"
+
+              existing="$(gh issue list \
+                --label drift \
+                --state open \
+                --json number \
+                --jq '.[0].number // empty' \
+                --repo "$GITHUB_REPOSITORY")"
+
+              body_file="$(find .driftwatch/reports \
+                -maxdepth 1 -type f -name '*.md' \
+                -print -quit 2>/dev/null || true)"
+
+              if [ -z "$body_file" ]; then
+                printf '%s\n' \
+                  "DriftWatch detected infrastructure changes or a policy denial." \
+                  "Check the workflow run and its uploaded report for details." \
+                  > /tmp/driftwatch-issue.md
+                body_file="/tmp/driftwatch-issue.md"
+              fi
+
               if [ -n "$existing" ]; then
-                gh issue comment "$existing" --body-file "$body" --repo "$GITHUB_REPOSITORY"
+                gh issue comment "$existing" \
+                  --body-file "$body_file" \
+                  --repo "$GITHUB_REPOSITORY"
               else
-                gh issue create --label drift --repo "$GITHUB_REPOSITORY" \
-                  --title "DriftWatch: drift or policy denial detected" --body-file "$body"
-              fi ;;
+                gh issue create \
+                  --label drift \
+                  --title "DriftWatch: drift or policy denial detected" \
+                  --body-file "$body_file" \
+                  --repo "$GITHUB_REPOSITORY"
+              fi
+              ;;
+
             *)
-              echo "DriftWatch failed with exit code $CODE" >&2 ;;
+              echo "DriftWatch execution failed with exit code $CODE" >&2
+              exit "$CODE"
+              ;;
           esac
-          # Exit code 3 (tooling error) must be visible as a failed run.
-          if [ "$CODE" -ge 3 ]; then exit "$CODE"; fi
-      - uses: actions/upload-artifact@v4
+
+      - name: Upload monitoring reports
         if: always()
+        uses: actions/upload-artifact@v4
         with:
           name: drift-monitor-report
           path: .driftwatch/reports/
+          include-hidden-files: true
+          retention-days: 7
           if-no-files-found: ignore
